@@ -49,6 +49,9 @@ export class GameScene extends Phaser.Scene {
   private conveyorOffset: number = 0;
   private timeLimitSeconds: number = 120;
   private lastSpawnTime: number = 0;
+  private streak: number = 0;
+  private streakText!: Phaser.GameObjects.Text;
+  private streakFlashRect!: Phaser.GameObjects.Graphics;
 
   constructor() {
     super({ key: 'GameScene' });
@@ -72,6 +75,7 @@ export class GameScene extends Phaser.Scene {
     this.lastSpawnTime = 0;
     this.timeLimitSeconds = 120;
     this.zones = [];
+    this.streak = 0;
   }
 
   create() {
@@ -256,6 +260,20 @@ export class GameScene extends Phaser.Scene {
       color: '#ecf0f1',
     });
     this.itemLabel.setOrigin(0.5);
+
+    this.streakText = this.add.text(GAME_WIDTH / 2, 180, '', {
+      fontSize: '24px',
+      fontFamily: 'Arial, sans-serif',
+      color: '#f1c40f',
+      fontStyle: 'bold',
+    });
+    this.streakText.setOrigin(0.5);
+    this.streakText.setAlpha(0);
+    this.streakText.setDepth(50);
+
+    this.streakFlashRect = this.add.graphics();
+    this.streakFlashRect.setDepth(60);
+    this.streakFlashRect.setVisible(false);
   }
 
   private buildRuleHint(level: typeof LEVELS[0]) {
@@ -527,15 +545,46 @@ export class GameScene extends Phaser.Scene {
     };
     this.processedItems.push(processed);
     this.processedCount++;
-    this.updateHUD();
 
     if (correct) {
+      this.streak++;
       this.consecutiveErrors = 0;
-      this.showFeedback('✅ 正确!', 0x27ae60);
+
+      if (this.streak >= 3) {
+        this.safetyScore = Math.min(this.maxSafetyScore, this.safetyScore + 2);
+      }
+
+      this.showFeedback('✅ 正确!' + (this.streak >= 3 ? ` 连击x${this.streak} +2` : ''), 0x27ae60);
       this.playCorrectEffect(item);
+
+      if (this.streak >= 5) {
+        this.showStreakHUD();
+        this.playStreakPulse();
+      }
+
+      if (this.streak >= 8) {
+        this.animateItemToZoneWithTrail(item, assignedCategory);
+      } else {
+        this.time.addEvent({
+          delay: 280,
+          callback: () => {
+            this.animateItemToZone(item, assignedCategory, correct);
+          },
+          callbackScope: this,
+        });
+      }
     } else {
       this.consecutiveErrors++;
       this.safetyScore = Math.max(0, this.safetyScore - 10);
+
+      const hadStreak = this.streak >= 3;
+      this.streak = 0;
+      this.hideStreakHUD();
+
+      if (hadStreak) {
+        this.flashStreakBreak();
+      }
+
       this.showFeedback('❌ 错误! -10分', 0xe74c3c);
       this.updateHUD();
 
@@ -556,25 +605,28 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    this.time.addEvent({
-      delay: 280,
-      callback: () => {
-        this.animateItemToZone(item, assignedCategory, correct);
-      },
-      callbackScope: this,
-    });
+    this.updateHUD();
 
-    this.time.addEvent({
-      delay: 700,
-      callback: this.spawnNextItem,
-      callbackScope: this,
-    });
+    if (this.streak < 8) {
+      this.time.addEvent({
+        delay: 700,
+        callback: this.spawnNextItem,
+        callbackScope: this,
+      });
+    }
   }
 
   private triggerSupervisorReview(item: LuggageItem) {
     this.isSupervisorReview = true;
     this.supervisorReviews++;
     this.consecutiveErrors = 0;
+
+    const hadStreak = this.streak >= 3;
+    this.streak = 0;
+    this.hideStreakHUD();
+    if (hadStreak) {
+      this.flashStreakBreak();
+    }
 
     this.showFeedback('⚠ 主管复核中...', 0xf39c12);
 
@@ -724,6 +776,129 @@ export class GameScene extends Phaser.Scene {
     this.scoreText.setText(`🛡 安全分: ${this.safetyScore}`);
     this.scoreText.setColor(scoreColor);
     this.countText.setText(`📦 ${this.processedCount} / ${this.targetCount}`);
+  }
+
+  private showStreakHUD() {
+    if (!this.streakText) return;
+    this.streakText.setText(`🔥 连击 x${this.streak}`);
+    this.streakText.setAlpha(1);
+    this.tweens.killTweensOf(this.streakText);
+    this.tweens.add({
+      targets: this.streakText,
+      scaleX: 1.3,
+      scaleY: 1.3,
+      duration: 100,
+      yoyo: true,
+      ease: 'Back.out',
+    });
+  }
+
+  private hideStreakHUD() {
+    if (!this.streakText) return;
+    this.tweens.add({
+      targets: this.streakText,
+      alpha: 0,
+      duration: 300,
+      ease: 'Power2',
+    });
+  }
+
+  private playStreakPulse() {
+    const cam = this.cameras.main;
+    cam.setZoom(0.98);
+    this.tweens.add({
+      targets: cam,
+      zoom: 1,
+      duration: 200,
+      ease: 'Back.out',
+    });
+  }
+
+  private flashStreakBreak() {
+    if (!this.streakFlashRect) return;
+    this.streakFlashRect.clear();
+    this.streakFlashRect.fillStyle(0xe74c3c, 0.35);
+    this.streakFlashRect.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    this.streakFlashRect.setVisible(true);
+    this.streakFlashRect.setAlpha(1);
+
+    this.tweens.add({
+      targets: this.streakFlashRect,
+      alpha: 0,
+      duration: 500,
+      ease: 'Power2',
+      onComplete: () => {
+        this.streakFlashRect.setVisible(false);
+        this.streakFlashRect.clear();
+      },
+    });
+  }
+
+  private animateItemToZoneWithTrail(item: LuggageItem, category: ItemCategory) {
+    const zone = this.zones.find(z => z.category === category)!;
+    const targetX = zone.x + zone.w / 2;
+    const targetY = zone.y + zone.h / 2;
+
+    const trailParticles: Phaser.GameObjects.Graphics[] = [];
+    const itemColor = item.itemDef.color;
+
+    const emitTrail = () => {
+      const g = this.add.graphics();
+      g.fillStyle(itemColor, 0.8);
+      g.fillCircle(0, 0, 5);
+      g.setPosition(item.x, item.y);
+      g.setDepth(40);
+      trailParticles.push(g);
+
+      this.tweens.add({
+        targets: g,
+        alpha: 0,
+        scaleX: 0.2,
+        scaleY: 0.2,
+        duration: 400,
+        ease: 'Power2',
+        onComplete: () => {
+          g.destroy();
+          const idx = trailParticles.indexOf(g);
+          if (idx > -1) trailParticles.splice(idx, 1);
+        },
+      });
+    };
+
+    const trailEvent = this.time.addEvent({
+      delay: 30,
+      repeat: 20,
+      callback: emitTrail,
+    });
+
+    this.tweens.add({
+      targets: item,
+      x: targetX,
+      y: targetY,
+      scaleX: 0.6,
+      scaleY: 0.6,
+      alpha: 0,
+      duration: 600,
+      ease: 'Power2',
+      onComplete: () => {
+        trailEvent.remove(false);
+        item.destroy();
+        trailParticles.forEach(p => {
+          if (p && p.active) {
+            this.tweens.killTweensOf(p);
+            p.destroy();
+          }
+        });
+        if (this.currentItem === item) {
+          this.currentItem = null as any;
+        }
+        this.time.addEvent({
+          delay: 300,
+          callback: this.spawnNextItem,
+          callbackScope: this,
+        });
+      },
+    });
   }
 
   private finishLevel() {
